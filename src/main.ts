@@ -5,7 +5,9 @@ async function bootstrap() {
     const app = await NestFactory.create(AppModule)
     const origens = process.env.FRONTEND_URL?.split(",").map(origem=>origem.trim()).filter(Boolean) ?? []
     app.enableCors({
-        origin: origens.length > 0 ? origens : ["http://localhost:5173"]
+        origin: process.env.FRONTEND_URL || "http://localhost:5173",
+        methods: ["GET","POST","PATCH","PUT","DELETE","OPTIONS"],
+        allowedHeaders: ["Content-Type","Authorization","x-participante-token"]
     })
     app.setGlobalPrefix("api")
     app.useGlobalPipes(new ValidationPipe({
