@@ -128,7 +128,7 @@ export class PerguntasService {
                 transaction,
                 lock: transaction.LOCK.UPDATE
             })
-            const alternativasRecebidas = [...dados.alternativas].sort((a,b)=>a.ordem-b.ordem)
+            const alternativasRecebidas = [...dados.alternativas].sort((a,b)=>(a.ordem ?? 0)-(b.ordem ?? 0))
             if(alternativasRecebidas.length !== alternativasAtuais.length){
                 throw new BadRequestException("Não é permitido alterar a quantidade de alternativas")
             }
