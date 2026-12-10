@@ -1,4 +1,6 @@
-import { Injectable, NotFoundException, BadRequestException } from "@nestjs/common"
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from "@nestjs/common"
+import { Op } from "sequelize"
+import { Usuario } from "../models/usuario.model.js"
 import { InjectModel } from "@nestjs/sequelize"
 import { Partida } from "../models/partida.model.js"
 import { Participante } from "../models/participante.model.js"
@@ -16,28 +18,65 @@ export class PartidasService {
         @InjectModel(Participante)
         private participanteModel: typeof Participante,
         @InjectModel(Quiz)
-        private quizModel: typeof Quiz
+        private quizModel: typeof Quiz,
+        @InjectModel(Usuario)
+        private usuarioModel: typeof Usuario
     ) {}
     async criar(dados: CriarPartidaDto, id_usuario: number) {
-        const quiz = await this.quizModel.findOne({
-            where: {
-                id: dados.id_quiz,
-                id_usuario
+        return await this.partidaModel.sequelize!.transaction(async transaction=>{
+            const usuario = await this.usuarioModel.findByPk(id_usuario,{
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            })
+            if(!usuario){
+                throw new NotFoundException("Usuário não encontrado")
             }
+            const partidaAtiva = await this.partidaModel.findOne({
+                where: {
+                    id_anfitriao: id_usuario,
+                    status: { [Op.in]: ["aguardando","em_andamento"] }
+                },
+                order: [["id","DESC"]],
+                transaction
+            })
+            if(partidaAtiva){
+                throw new ConflictException("Você já possui uma partida ativa. Retome ou finalize essa partida antes de criar outra.")
+            }
+            const quiz = await this.quizModel.findOne({
+                where: {
+                    id: dados.id_quiz,
+                    id_usuario
+                },
+                transaction
+            })
+            if(!quiz){
+                throw new NotFoundException("Quiz não encontrado")
+            }
+            let codigo = randomBytes(3).toString("hex").toUpperCase()
+            while(await this.partidaModel.findOne({
+                where: { codigo },
+                transaction
+            })){
+                codigo = randomBytes(3).toString("hex").toUpperCase()
+            }
+            return await this.partidaModel.create({
+                id_quiz: quiz.id,
+                id_anfitriao: id_usuario,
+                codigo,
+                status: "aguardando"
+            } as any,{transaction})
         })
-        if (!quiz) {
-            throw new NotFoundException("Quiz não encontrado")
-        }
-        let codigo = randomBytes(3).toString("hex").toUpperCase()
-        while (await this.partidaModel.findOne({ where: { codigo } })) {
-            codigo = randomBytes(3).toString("hex").toUpperCase()
-        }
-        return await this.partidaModel.create({
-            id_quiz: quiz.id,
-            id_anfitriao: id_usuario,
-            codigo,
-            status: "aguardando"
-        } as any)
+    }
+    async buscarAtiva(id_usuario: number) {
+        const partida = await this.partidaModel.findOne({
+            where: {
+                id_anfitriao: id_usuario,
+                status: { [Op.in]: ["aguardando","em_andamento"] }
+            },
+            attributes: ["id","id_quiz","codigo","status","pergunta_atual"],
+            order: [["id","DESC"]]
+        })
+        return partida
     }
     async entrar(dados: EntrarPartidaDto) {
         const partida = await this.partidaModel.findOne({

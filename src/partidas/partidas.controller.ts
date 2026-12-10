@@ -16,6 +16,11 @@ export class PartidasController {
     entrar(@Body() dados: EntrarPartidaDto) {
         return this.partidasService.entrar(dados)
     }
+    @Get("ativa")
+    @UseGuards(JwtAuthGuard)
+    buscarAtiva(@Req() request: any) {
+        return this.partidasService.buscarAtiva(request.user.sub)
+    }
     @Get(":id")
     buscarPorId(@Param("id", ParseIntPipe) id: number) {
         return this.partidasService.buscarPorId(id)
