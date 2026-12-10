@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ConflictException }
 import { Op } from "sequelize"
 import { Usuario } from "../models/usuario.model.js"
 import { InjectModel } from "@nestjs/sequelize"
+import { Resposta } from "../models/resposta.model.js"
 import { Partida } from "../models/partida.model.js"
 import { Participante } from "../models/participante.model.js"
 import { Quiz } from "../models/quiz.model.js"
@@ -20,7 +21,9 @@ export class PartidasService {
         @InjectModel(Quiz)
         private quizModel: typeof Quiz,
         @InjectModel(Usuario)
-        private usuarioModel: typeof Usuario
+        private usuarioModel: typeof Usuario,
+        @InjectModel(Resposta)
+        private respostaModel: typeof Resposta
     ) {}
     async criar(dados: CriarPartidaDto, id_usuario: number) {
         return await this.partidaModel.sequelize!.transaction(async transaction=>{
@@ -140,10 +143,18 @@ export class PartidasService {
                 [{ model: Quiz, as: "quiz" }, { model: Pergunta, as: "perguntas" }, { model: Alternativa, as: "alternativas" }, "ordem", "ASC"]
             ]
         })
-        if (!partida) {
+        
+        if(!partida){
             throw new NotFoundException("Partida não encontrada")
         }
-        return partida
+        if(partida.status !== "em_andamento"){
+            return partida
+        }
+        const progresso = await this.obterProgressoRodada(partida)
+        return {
+            ...partida.toJSON(),
+            progresso_rodada: progresso
+        }
     }
     async iniciar(id: number, id_usuario: number) {
         const partida = await this.partidaModel.findOne({
@@ -167,6 +178,44 @@ export class PartidasService {
         })
         return partida
     }
+    async obterProgressoRodada(partida: Partida) {
+        const perguntas = await Pergunta.findAll({
+            where: { id_quiz: partida.id_quiz },
+            attributes: ["id","tempo_limite"],
+            order: [["ordem","ASC"],["id","ASC"]]
+        })
+        const pergunta = perguntas[partida.pergunta_atual]
+        if(!pergunta){
+            throw new BadRequestException("Pergunta atual não encontrada")
+        }
+        const participantes = await this.participanteModel.findAll({
+            where: { id_partida: partida.id },
+            attributes: ["id"]
+        })
+        const ids = participantes.map(participante=>participante.id)
+        const totalParticipantes = ids.length
+        const totalRespostas = ids.length ? await this.respostaModel.count({
+            where: {
+                id_participante: { [Op.in]: ids },
+                id_pergunta: pergunta.id
+            },
+            distinct: true,
+            col: "id_participante"
+        }) : 0
+        const tempoLimite = Number(pergunta.tempo_limite ?? 30)
+        const inicio = partida.inicio_rodada ? new Date(partida.inicio_rodada).getTime() : NaN
+        const tempoEsgotado = Number.isFinite(inicio) && tempoLimite > 0 && Date.now() >= inicio + tempoLimite * 1000
+        const todosResponderam = totalParticipantes > 0 && totalRespostas >= totalParticipantes
+        return {
+            perguntaId: pergunta.id,
+            totalParticipantes,
+            totalRespostas,
+            pendentes: Math.max(0,totalParticipantes-totalRespostas),
+            todosResponderam,
+            tempoEsgotado,
+            podeAvancar: totalParticipantes > 0 && (todosResponderam || tempoEsgotado)
+        }
+    }
     async avancarPergunta(id: number, id_usuario: number) {
         const partida = await this.partidaModel.findOne({
             where: {
@@ -188,6 +237,13 @@ export class PartidasService {
         if(partida.pergunta_atual + 1 >= totalPerguntas){
             throw new BadRequestException("Não existem mais perguntas. Encerre a partida.")
         }
+        
+        const progresso = await this.obterProgressoRodada(partida)
+        if(!progresso.podeAvancar){
+            throw new ConflictException(
+                `Aguarde as respostas dos participantes. ${progresso.totalRespostas}/${progresso.totalParticipantes} responderam.`
+            )
+        }
         await partida.update({
             pergunta_atual: partida.pergunta_atual + 1,
             inicio_rodada: new Date()
@@ -205,6 +261,12 @@ export class PartidasService {
         }
         if (partida.status !== "em_andamento") {
             throw new BadRequestException("Esta partida não pode ser encerrada")
+        }
+        const progresso = await this.obterProgressoRodada(partida)
+        if(!progresso.podeAvancar){
+            throw new ConflictException(
+                `Aguarde as respostas dos participantes. ${progresso.totalRespostas}/${progresso.totalParticipantes} responderam.`
+            )
         }
         const participantes = await this.participanteModel.findAll({
             where: {
